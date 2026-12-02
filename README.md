@@ -498,9 +498,16 @@ This is the one method that never publishes a trace file, so `save_trace` does n
 | `source` | **yes**, when cloning | — | The git URL to clone from. Required when the destination does not already contain a git repository. |
 | `bare` | no | auto-detected | Set `true` to treat the repository as bare, which clones with `git clone --mirror` and updates with `git remote update --prune` (or a direct fetch when `hide_remote` is set). If unset, existing repositories are auto-detected. `false` forces treatment as a working tree. |
 | `hide_remote` | no | `false` | Set `true` (requires `bare` and `source`) to keep the upstream URL out of the served repository. See below. |
+| `refspec` | no | `+refs/*:refs/*` | Space-separated refspecs to fetch (requires `hide_remote`). See below. |
+| `ssh_command` | no | *(none)* | The SSH command git uses for this module, exported as `GIT_SSH_COMMAND`. Use it to give one module its own key or known hosts file. |
 | `options` | no | *(none)* | Extra options appended to the git command: `git clone` when cloning, `git pull` when updating a working tree, or `git remote update --prune` / `git fetch` when updating a bare repository. |
 
-**`hide_remote`** keeps the upstream URL out of the served repository so clients cannot probe the dumb-HTTP files to discover where the mirror pulls from. When enabled, the stored remote is removed from the repository's `config` and the `FETCH_HEAD` file (which records the URL on every fetch) is deleted after each sync. Because there is no stored remote to update, the sync fetches directly from `source` with a mirror refspec (`+refs/*:refs/*`) on each run.
+**`hide_remote`** keeps the upstream URL out of the served repository so clients cannot probe the dumb-HTTP files to discover where the mirror pulls from. When enabled, the stored remote is removed from the repository's `config` and the `FETCH_HEAD` file (which records the URL on every fetch) is deleted after each sync. Because there is no stored remote to update, the sync fetches directly from `source` with `refspec`, by default a mirror refspec (`+refs/*:refs/*`), on each run.
+
+**`refspec`** limits the refs that the mirror serves, for example to keep pull request refs (`refs/pull/*`) or work branches off a public mirror. The first clone with a `refspec` creates an empty bare repository, fetches only those refs, and points `HEAD` where the source's `HEAD` points. Two things to know:
+
+- A refspec with no `*` must name a ref that exists upstream, or each fetch fails.
+- `--prune` only removes refs that a refspec matches. When you narrow the `refspec` of an existing repository, the refs that it no longer matches stay. Delete them by hand, then run `git update-server-info`.
 
 #### Examples
 
@@ -526,6 +533,22 @@ example_bare="true"
 example_timestamp="/home/mirror/timestamp/example"
 # Optional: keep the upstream URL out of the served files.
 example_hide_remote="true"
+```
+
+</details>
+
+<details>
+<summary>Private repository over SSH, some branches only</summary>
+
+```bash
+example_sync_method="git"
+example_source="git@github.com:example/example.git"
+example_repo="/home/mirror/git/example.git"
+example_bare="true"
+example_hide_remote="true"
+example_refspec="+refs/heads/main:refs/heads/main +refs/heads/release/*:refs/heads/release/*"
+example_ssh_command="ssh -i /home/mirror/.ssh/example_deploy -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes"
+example_timestamp="/home/mirror/timestamp/example"
 ```
 
 </details>

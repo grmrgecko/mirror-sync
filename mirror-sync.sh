@@ -6,7 +6,7 @@ PATH="/usr/local/sbin:/usr/local/bin:/sbin:/bin:/usr/sbin:/usr/bin:$HOME/.local/
 
 # Variables for trace generation.
 PROGRAM="mirror-sync"
-VERSION="20261017"
+VERSION="20261201"
 TRACEHOST=$(hostname -f)
 mirror_hostname=$(hostname -f)
 DATE_STARTED=$(LC_ALL=POSIX LANG=POSIX date -u -R)
@@ -995,6 +995,21 @@ git_sync() {
     eval source="\$${MODULE}_source"
     eval bare="\$${MODULE}_bare"
     eval hide_remote="\$${MODULE}_hide_remote"
+    eval refspec="\$${MODULE}_refspec"
+    eval ssh_command="\$${MODULE}_ssh_command"
+
+    # A module that fetches over SSH with its own key or known hosts file sets
+    # the ssh command, so it does not depend on the mirror user's ~/.ssh. Each
+    # run syncs one module, so the export cannot reach another module.
+    if [[ $ssh_command ]]; then
+        export GIT_SSH_COMMAND="$ssh_command"
+    fi
+
+    # Split the refspec list without pathname expansion, as each refspec holds a
+    # literal "*". Only the eval'd fetch commands read it, which shellcheck
+    # cannot see.
+    # shellcheck disable=SC2034
+    read -r -a refspecs <<< "${refspec:-+refs/*:refs/*}"
 
     # An unset bare flag stays empty so the repository can be auto-detected
     # below; only an explicit value is normalized here. Normalization maps
@@ -1016,9 +1031,17 @@ git_sync() {
         exit 1
     fi
 
+    # Only the direct fetch of hide_remote takes a refspec. Without it the sync
+    # honors the refspec stored in the repository's remote.
+    if [[ $refspec ]] && [[ ! $hide_remote ]]; then
+        echo "refspec requires hide_remote."
+        exit 1
+    fi
+
     # If the destination does not yet contain a git repository, clone it from
     # the configured source. Bare repositories are cloned with --mirror so the
-    # configured fetch refspec mirrors all refs from upstream.
+    # configured fetch refspec mirrors all refs from upstream, unless a refspec
+    # limits them.
     if [[ ! -e "${repo:?}/.git" ]] && [[ ! -e "${repo:?}/HEAD" ]]; then
         if [[ ! $source ]]; then
             echo "No git repository at '${repo:?}' and no source defined to clone from."
@@ -1033,12 +1056,27 @@ git_sync() {
             exit 1
         fi
         echo "Cloning '${source}' into '${repo:?}'."
-        if [[ $bare ]]; then
+        if [[ $refspec ]]; then
+            # A mirror clone takes every ref, and a later prune does not remove
+            # the refs outside the refspec. So create an empty repository and
+            # fetch only the refspec, then point HEAD where the source's HEAD
+            # points, as a mirror clone does.
+            git init --quiet --bare "${repo:?}" \
+                && eval git -C "'${repo:?}'" fetch ${options:+$options} "'${source}'" '"${refspecs[@]}"'
+            RT=$?
+            if (( RT == 0 )); then
+                head_ref=$(git ls-remote --symref "${source}" HEAD | awk '$1 == "ref:" { print $2; exit }')
+                if [[ $head_ref ]]; then
+                    git -C "${repo:?}" symbolic-ref HEAD "$head_ref"
+                fi
+            fi
+        elif [[ $bare ]]; then
             eval git clone --mirror ${options:+$options} "'${source}'" "'${repo:?}'"
+            RT=$?
         else
             eval git clone ${options:+$options} "'${source}'" "'${repo:?}'"
+            RT=$?
         fi
-        RT=$?
         if (( RT == 0 )); then
             # Nothing existed here before the clone, so it is measured against
             # an empty repository.
@@ -1079,10 +1117,11 @@ git_sync() {
 
     if [[ $bare ]]; then
         # When hiding the remote there is no stored remote to update, so fetch
-        # directly from the source with a mirror refspec. Otherwise honor the
-        # remote's configured fetch refspec (e.g. from a --mirror clone).
+        # directly from the source with the configured refspec, or a mirror
+        # refspec by default. Otherwise honor the remote's configured fetch
+        # refspec (e.g. from a --mirror clone).
         if [[ $hide_remote ]]; then
-            eval git fetch --prune ${options:+$options} "'${source}'" "'+refs/*:refs/*'"
+            eval git fetch --prune ${options:+$options} "'${source}'" '"${refspecs[@]}"'
         else
             eval git remote update --prune ${options:+$options}
         fi
